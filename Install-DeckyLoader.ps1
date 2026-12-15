@@ -1,47 +1,40 @@
 #Requires -Version 5.1
+
 <#
 .SYNOPSIS
     Install or uninstall Decky Loader on Windows.
 
 .DESCRIPTION
-    Sets up Decky Loader for Steam Big Picture Mode on Windows. Records what
-    it did in %USERPROFILE%\homebrew\.install-manifest.json so -Uninstall
-    reverses exactly the changes that were made.
+    Downloads Decky Loader's official Windows executables from the latest
+    stable upstream release. Selects ARM64 on ARM64 and x64 otherwise.
+    Both executables must match their GitHub SHA256 digests. Rerun to update.
+    Use Decky v3.x on stable Steam and a v4 prerelease on Steam beta.
 
-    Decky Loader is unofficial on Windows. The Decky team does not support
-    Windows installations.
+    Windows installations are unofficial. Close Steam before installing.
+    Elevation is needed only if the Steam directory requires it.
 
-    Administrator privileges are required only when Steam is installed in a
-    location the current user cannot write to (typically Program Files (x86)).
-    The script detects this at runtime and exits with a clear message if so.
+    Logs and the uninstall manifest are stored in %LOCALAPPDATA%\decky-installer.
+    Temporary staging files are removed after installation or failure.
 
 .PARAMETER Uninstall
     Reverse a previous installation using the manifest.
 
-.PARAMETER Source
-    Local zip path or HTTP(S) URL of the PluginLoader zip. Defaults to the
-    `latest` release of this installer's own repo, which holds Windows
-    builds of Decky tagged from upstream releases (see the build-decky
-    workflow). To pin to a specific release version, pass the release-
-    specific URL with -ExpectedSha256. Cannot be combined with -Prerelease.
-
 .PARAMETER Prerelease
-    Install the newest Windows build in this installer's repo, including
-    builds of upstream Decky prereleases (e.g. v3.3.0-pre1). A stable
-    release wins over its own prereleases. The download is
-    automatically verified against the SHA256 GitHub recorded for the
-    release asset, so -AllowUnpinned is not needed. Pass -ExpectedSha256 to
-    pin to a hash you obtained independently instead.
+    Include prereleases when selecting the highest upstream version.
+    A stable release wins over its own prereleases.
+
+.PARAMETER Version
+    Install an exact upstream release tag, such as v4.0.0-pre2.
+    Cannot be combined with -Prerelease or -Source.
+
+.PARAMETER Source
+    Use a local zip or directory containing PluginLoader.exe and
+    PluginLoader_noconsole.exe at the root. No upstream verification is
+    performed. Cannot be combined with -Prerelease or -Version.
 
 .PARAMETER ExpectedSha256
-    Verify the download matches this SHA256 hash before extracting. Aborts
-    on mismatch. Required when -Source is a URL unless -AllowUnpinned is
-    also specified. Local zip sources and -Prerelease do not need this.
-
-.PARAMETER AllowUnpinned
-    Permit URL downloads without SHA256 verification. Discouraged - you
-    are then trusting the source URL and TLS chain to have served the
-    intended bytes.
+    Check a local zip's SHA256 before extraction. Only valid with a zip
+    supplied via -Source.
 
 .PARAMETER NoAutoStart
     Skip the Startup folder shortcut.
@@ -58,48 +51,54 @@
     Skip the "Steam is running" guard.
 
 .EXAMPLE
-    .\Install-DeckyLoader.ps1 -Source 'C:\Downloads\PluginLoader Win.zip'
-    Install from a local zip (no SHA256 needed for local files).
-
-.EXAMPLE
-    .\Install-DeckyLoader.ps1 -ExpectedSha256 'A1B2C3...'
-    Install from default URL with integrity verification.
-
-.EXAMPLE
-    .\Install-DeckyLoader.ps1 -AllowUnpinned
-    Install from default URL with no integrity check (not recommended).
+    .\Install-DeckyLoader.ps1
+    Install the latest stable upstream release.
 
 .EXAMPLE
     .\Install-DeckyLoader.ps1 -Prerelease
-    Install the newest build, including upstream Decky prereleases, verified
-    against the SHA256 GitHub recorded for the release asset.
+    Install the newest version, including prereleases.
+
+.EXAMPLE
+    .\Install-DeckyLoader.ps1 -Version v4.0.0-pre2
+    Install a specific upstream release.
+
+.EXAMPLE
+    .\Install-DeckyLoader.ps1 -Source 'C:\Downloads\PluginLoader Win.zip'
+    Install from a local zip.
 
 .EXAMPLE
     .\Install-DeckyLoader.ps1 -Uninstall -WhatIf
-    Show exactly what an uninstall would remove, without removing it.
+    Preview an uninstall.
 
 .EXAMPLE
     .\Install-DeckyLoader.ps1 -Uninstall -PurgeUserData
     Reverse the install and delete the entire homebrew directory.
 #>
-[CmdletBinding(SupportsShouldProcess, ConfirmImpact='Medium')]
+[CmdletBinding(SupportsShouldProcess, ConfirmImpact='Medium', DefaultParameterSetName='Latest')]
 param(
+    [Parameter(ParameterSetName='Uninstall')]
     [switch]$Uninstall,
-    [string]$Source = 'https://github.com/sharkusmanch/decky-windows-installer/releases/latest/download/PluginLoader-Win.zip',
+    [Parameter(ParameterSetName='Local')]
+    [ValidateNotNullOrEmpty()]
+    [string]$Source,
+    [Parameter(ParameterSetName='Latest')]
     [switch]$Prerelease,
+    [Parameter(ParameterSetName='Pinned')]
+    [ValidateNotNullOrEmpty()]
+    [string]$Version,
+    [Parameter(ParameterSetName='Local')]
+    [ValidateNotNullOrEmpty()]
     [string]$ExpectedSha256,
-    [switch]$AllowUnpinned,
     [switch]$NoAutoStart,
     [switch]$NoLaunch,
+    [Parameter(ParameterSetName='Uninstall')]
     [switch]$PurgeUserData,
     [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
-
-# Functions see only their own $PSBoundParameters, so capture this here.
-$SourceExplicit = $PSBoundParameters.ContainsKey('Source')
-$ReleasesApi    = 'https://api.github.com/repos/sharkusmanch/decky-windows-installer/releases?per_page=100'
+$ReleasesApi = 'https://api.github.com/repos/SteamDeckHomebrew/decky-loader/releases'
+$LoaderNames = 'PluginLoader.exe', 'PluginLoader_noconsole.exe'
 
 # --- paths
 $HomebrewDir   = Join-Path $env:USERPROFILE 'homebrew'
@@ -115,7 +114,7 @@ $StartupPath   = [Environment]::GetFolderPath('Startup')
 $ShortcutDecky = Join-Path $DesktopPath 'Steam (Decky).lnk'
 $ShortcutAuto  = Join-Path $StartupPath 'Decky Loader.lnk'
 
-if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null }
+if (-not $WhatIfPreference -and -not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null }
 
 # --- helpers
 
@@ -132,7 +131,7 @@ function Write-Log {
         'DEBUG' { Write-Verbose $line }
         default { Write-Host $line }
     }
-    Add-Content -Path $LogPath -Value $line
+    if (-not $WhatIfPreference) { Add-Content -LiteralPath $LogPath -Value $line }
 }
 
 function Test-Administrator {
@@ -256,31 +255,20 @@ function Expand-ZipSafe {
         [Parameter(Mandatory)][string]$Destination
     )
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    if (-not (Test-Path $Destination)) {
-        New-Item -ItemType Directory -Path $Destination -Force | Out-Null
-    }
-    $absDest = [IO.Path]::GetFullPath($Destination)
-    $sep = [IO.Path]::DirectorySeparatorChar
-    if (-not $absDest.EndsWith($sep)) { $absDest += $sep }
-
     $z = [IO.Compression.ZipFile]::OpenRead($Path)
     try {
         foreach ($entry in $z.Entries) {
-            $candidate = [IO.Path]::GetFullPath((Join-Path $Destination $entry.FullName))
-            if (-not $candidate.StartsWith($absDest, [StringComparison]::OrdinalIgnoreCase)) {
+            $candidate = [IO.Path]::Combine($Destination, $entry.FullName)
+            if ([IO.Path]::IsPathRooted($entry.FullName) -or
+                -not (Test-PathUnderRoot -Candidate $candidate -Roots @($Destination))) {
                 throw "Refusing to extract: zip entry '$($entry.FullName)' would escape $Destination"
             }
         }
-        foreach ($entry in $z.Entries) {
-            $target = [IO.Path]::GetFullPath((Join-Path $Destination $entry.FullName))
-            $isDir  = ($entry.FullName -match '[\\/]$')
-            if ($isDir) {
-                if (-not (Test-Path $target)) { New-Item -ItemType Directory -Path $target -Force | Out-Null }
-                continue
-            }
-            $targetDir = Split-Path -Parent $target
-            if (-not (Test-Path $targetDir)) { New-Item -ItemType Directory -Path $targetDir -Force | Out-Null }
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+        # Only write the two expected names, never paths taken from the archive.
+        foreach ($name in $LoaderNames) {
+            $entries = @($z.Entries | Where-Object { $_.FullName -eq $name })
+            if ($entries.Count -ne 1) { throw "Expected exactly one $name at the zip root." }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], (Join-Path $Destination $name))
         }
     } finally {
         $z.Dispose()
@@ -324,70 +312,90 @@ function Show-BinaryProvenance {
     }
 }
 
-function Resolve-PluginLoaderZip {
-    param([Parameter(Mandatory)][string]$Source)
-    if (Test-Path -LiteralPath $Source -PathType Leaf) {
-        Write-Log "Using local zip: $Source"
-        return [pscustomobject]@{
-            Path   = (Resolve-Path -LiteralPath $Source).Path
-            IsTemp = $false
-            IsUrl  = $false
+function Resolve-DeckyRelease {
+    param([string]$Version, [switch]$Prerelease)
+    $request = @{
+        UseBasicParsing = $true
+        UserAgent = 'decky-installer-ps/3.0'
+        Headers = @{ Accept = 'application/vnd.github+json' }
+    }
+    if ($Version) {
+        $tag = [uri]::EscapeDataString($Version)
+        Write-Log "Looking up upstream release $Version"
+        try {
+            $release = Invoke-RestMethod -Uri "$ReleasesApi/tags/$tag" @request
+        } catch {
+            if ($_.Exception.Response.StatusCode -eq 404) {
+                throw "No upstream Decky release found for tag '$Version'."
+            }
+            throw
         }
+        if ($release.draft -or $release.tag_name -cne $Version) {
+            throw "No published upstream Decky release found for tag '$Version'."
+        }
+        return $release
     }
-    $tmp = Join-Path $env:TEMP "PluginLoader-$(Get-Date -Format yyyyMMddHHmmss)-$([guid]::NewGuid().ToString().Substring(0,8)).zip"
-    Write-Log "Downloading: $Source"
-    Write-Log "  to: $tmp"
-    $progressBackup = $ProgressPreference
-    $ProgressPreference = 'SilentlyContinue'
-    try {
-        Invoke-WebRequest -Uri $Source -OutFile $tmp -UseBasicParsing `
-            -UserAgent 'decky-installer-ps/2.0' -MaximumRedirection 5
-    } finally {
-        $ProgressPreference = $progressBackup
+    if (-not $Prerelease) {
+        Write-Log 'Looking up the latest stable upstream release'
+        return Invoke-RestMethod -Uri "$ReleasesApi/latest" @request
     }
-    if (-not (Test-Path $tmp)) { throw "Download failed: $Source" }
-    $size = (Get-Item $tmp).Length
-    if ($size -lt 100KB) {
-        Remove-Item $tmp -ErrorAction SilentlyContinue
-        throw "Download too small ($size bytes) - likely an error page, not a zip."
-    }
-    return [pscustomobject]@{ Path = $tmp; IsTemp = $true; IsUrl = $true }
+
+    Write-Log 'Looking up the newest upstream version (including prereleases)'
+    $best = $null
+    $bestKey = $null
+    $page = 1
+    do {
+        $releases = Invoke-RestMethod -Uri "$($ReleasesApi)?per_page=100&page=$page" @request
+        foreach ($r in $releases) {
+            if ($r.draft -or $r.tag_name -notmatch '^v(\d+)\.(\d+)\.(\d+)(?:-pre(\d+))?$') { continue }
+            # Sort numerically, with a stable version after all its own prereleases.
+            $pre = if ($Matches[4]) { [int]$Matches[4] } else { [int]::MaxValue }
+            $key = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], $pre)
+            if ($key -gt $bestKey) {
+                $best = $r
+                $bestKey = $key
+            }
+        }
+        $page++
+    } while ($releases.Count -eq 100)
+    if (-not $best) { throw 'No published upstream Decky versions found.' }
+    return $best
 }
 
-function Resolve-PrereleaseSource {
-    # Returns the download URL and GitHub-recorded SHA256 (or $null) of the
-    # newest PluginLoader-Win.zip among this repo's decky-vX.Y.Z[-preN]
-    # releases, prereleases included. Ordered by version rather than date,
-    # since a stable release and a prerelease can be published by the same
-    # watcher run.
-    Write-Log "Looking up newest release (prereleases included): $ReleasesApi"
-    $releases = Invoke-RestMethod -Uri $ReleasesApi -UseBasicParsing `
-        -UserAgent 'decky-installer-ps/2.0' -Headers @{ Accept = 'application/vnd.github+json' }
-    $best = $null
-    $bestKey = ''
-    foreach ($r in $releases) {
-        if ($r.draft) { continue }
-        if (-not ($r.tag_name -match '^decky-v(\d+)\.(\d+)\.(\d+)(?:-pre(\d+))?$')) { continue }
-        # A stable release sorts after all of its own prereleases.
-        $pre = if ($Matches[4]) { [int]$Matches[4] } else { [int]::MaxValue }
-        $key = '{0:D6}.{1:D6}.{2:D6}.{3:D10}' -f [int]$Matches[1], [int]$Matches[2], [int]$Matches[3], $pre
-        $asset = @($r.assets) | Where-Object { $_.name -eq 'PluginLoader-Win.zip' } | Select-Object -First 1
-        if ($asset -and $key -gt $bestKey) {
-            $digest = $null
-            if ($asset.PSObject.Properties.Name -contains 'digest' -and "$($asset.digest)" -match '^sha256:([0-9a-fA-F]{64})$') {
-                $digest = $Matches[1].ToUpperInvariant()
-            }
-            $best = [pscustomobject]@{
-                Tag = $r.tag_name; Prerelease = [bool]$r.prerelease
-                Url = $asset.browser_download_url; Sha256 = $digest
-            }
-            $bestKey = $key
+function Get-DeckyAssetMap {
+    param([object]$Release, [string]$Architecture)
+    $prefix = if ($Architecture -eq 'arm64') { 'PluginLoader-win-arm64' } else { 'PluginLoader-win' }
+    $names = @{
+        'PluginLoader.exe'           = "$prefix.exe"
+        'PluginLoader_noconsole.exe' = "$prefix-noconsole.exe"
+    }
+    $assets = @{}
+    foreach ($name in $LoaderNames) {
+        $remoteName = $names[$name]
+        $matching = @($Release.assets | Where-Object { $_.name -ceq $remoteName })
+        if ($matching.Count -ne 1 -or -not $matching[0].browser_download_url) {
+            throw "Decky $($Release.tag_name) lacks the Windows $Architecture asset '$remoteName'. Choose a release with Windows executables (v3.3.0 or newer recommended)."
+        }
+        $asset = $matching[0]
+        if ($asset.digest -isnot [string] -or $asset.digest -notmatch '^sha256:([a-fA-F0-9]{64})\z') {
+            throw "Missing or invalid SHA256 digest for $remoteName on $($Release.tag_name)."
+        }
+        $assets[$name] = [pscustomobject]@{
+            Url = $asset.browser_download_url
+            Sha256 = $Matches[1].ToUpperInvariant()
         }
     }
-    if (-not $best) { throw "No decky-v* release with a PluginLoader-Win.zip asset found at $ReleasesApi" }
-    $kind = if ($best.Prerelease) { 'prerelease' } else { 'stable' }
-    Write-Log "Newest release: $($best.Tag) ($kind)"
-    return $best
+    return $assets
+}
+
+function Get-VerifiedFileHash {
+    param([string]$Path, [string]$Expected)
+    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    Write-Log "  $(Split-Path -Leaf $Path) SHA256: $hash"
+    if ($Expected -and $hash -ne $Expected) {
+        throw "SHA256 mismatch for $(Split-Path -Leaf $Path). Expected $Expected, got $hash."
+    }
+    return $hash
 }
 
 function Get-SteamAutoStartCommand {
@@ -429,38 +437,35 @@ function Remove-DirectorySafe {
 # --- main flows
 
 function Invoke-Install {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [string]$Source,
+        [switch]$Prerelease,
+        [string]$Version,
+        [string]$ExpectedSha256,
+        [switch]$NoAutoStart,
+        [switch]$NoLaunch,
+        [switch]$Force
+    )
     Write-Log '== Decky Loader install =='
 
+    $sourcePath = $null
+    $isZip = $false
     $expected = $null
-    if ($ExpectedSha256) { $expected = Test-ExpectedSha256Format -Value $ExpectedSha256 }
-
-    if ($Prerelease) {
-        if ($SourceExplicit) { throw '-Prerelease and -Source cannot be used together.' }
-        # Shadows the script-level -Source for the rest of the install,
-        # including the manifest's recorded source.
-        $release = Resolve-PrereleaseSource
-        $Source = $release.Url
-        # GitHub computes an asset's digest at upload. Pinning to it catches
-        # corrupted or tampered downloads, though it still trusts GitHub
-        # rather than being an independent pin. An explicit -ExpectedSha256
-        # takes precedence.
-        if (-not $expected -and $release.Sha256) {
-            $expected = $release.Sha256
-            Write-Log "Pinned to GitHub's recorded SHA256 for this asset: $expected"
+    if ($Source) {
+        if ($Source -match '^[a-z][a-z0-9+.-]*://' -or -not (Test-Path -LiteralPath $Source)) {
+            throw '-Source must be an existing local zip file or directory.'
         }
+        $item = Get-Item -LiteralPath $Source -Force
+        if ($item.PSProvider.Name -ne 'FileSystem' -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw '-Source must be a regular zip file or directory, not a reparse point.'
+        }
+        $sourcePath = $item.FullName
+        $isZip = -not $item.PSIsContainer
     }
-
-    $sourceIsLocal = Test-Path -LiteralPath $Source -PathType Leaf
-    $sourceIsUrl   = -not $sourceIsLocal -and ($Source -match '^https?://')
-    if (-not $sourceIsLocal -and -not $sourceIsUrl) {
-        throw "-Source must be either an existing local zip path or an http(s):// URL. Got: $Source"
-    }
-    if ($sourceIsUrl -and -not $expected -and -not $AllowUnpinned) {
-        throw @"
-Refusing to download from a URL without integrity verification.
-  -ExpectedSha256 <hash>  pin to a known SHA256, or
-  -AllowUnpinned          skip integrity checking (not recommended).
-"@
+    if ($ExpectedSha256) {
+        if (-not $isZip) { throw '-ExpectedSha256 requires a local zip with -Source.' }
+        $expected = Test-ExpectedSha256Format -Value $ExpectedSha256
     }
 
     $steamPath = Get-SteamPath
@@ -474,7 +479,7 @@ Refusing to download from a URL without integrity verification.
 
     $cefFlag = Join-Path $steamPath '.cef-enable-remote-debugging'
     $cefAlreadyExists = Test-Path $cefFlag
-    if (-not $cefAlreadyExists -and -not (Test-WriteAccess -Path $steamPath)) {
+    if (-not $WhatIfPreference -and -not $cefAlreadyExists -and -not (Test-WriteAccess -Path $steamPath)) {
         $hint = if (Test-Administrator) {
             "Even as Administrator. Check folder permissions on $steamPath."
         } else {
@@ -483,18 +488,73 @@ Refusing to download from a URL without integrity verification.
         throw "Cannot write to Steam install dir. $hint"
     }
 
-    Stop-PluginLoader
+    $assets = $null
+    $tag = $null
+    $architecture = $null
+    if ($sourcePath) {
+        $origin = $sourcePath
+        Write-Log "Using local source: $sourcePath"
+    } else {
+        $release = Resolve-DeckyRelease -Version $Version -Prerelease:$Prerelease
+        $tag = $release.tag_name
+        $architecture = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+        $assets = Get-DeckyAssetMap -Release $release -Architecture $architecture
+        $origin = $release.html_url
+        Write-Log "Selected Decky $tag for Windows $architecture"
+    }
 
-    $zip = Resolve-PluginLoaderZip -Source $Source
+    $pluginLoaderNoConsole = Join-Path $ServicesDir 'PluginLoader_noconsole.exe'
+    if (-not $PSCmdlet.ShouldProcess($ServicesDir, "Stop PluginLoader and install both executables from $origin")) {
+        if ($WhatIfPreference) {
+            if (-not $cefAlreadyExists) { Write-Log "Would create $cefFlag" }
+            if (-not $NoAutoStart) { Write-Log "Would create $ShortcutAuto" }
+            Write-Log "Would write $ManifestPath"
+            if (-not $NoLaunch) { Write-Log "Would launch $pluginLoaderNoConsole" }
+        }
+        return
+    }
+
+    # Never use the existing installation to satisfy a missing source file.
+    $stage = Join-Path $env:TEMP "decky-installer-$([guid]::NewGuid())"
+    New-Item -ItemType Directory -Path $stage | Out-Null
     try {
-        $sha = (Get-FileHash -Path $zip.Path -Algorithm SHA256).Hash
-        Write-Log "SHA256: $sha"
-        if ($expected -and ($sha -ne $expected)) {
-            throw "SHA256 mismatch. Expected $expected, got $sha"
+        $zipHash = $null
+        if ($isZip) {
+            $zipHash = Get-VerifiedFileHash -Path $sourcePath -Expected $expected
+            if (-not (Test-ZipFile -Path $sourcePath)) { throw "Not a valid zip file: $sourcePath" }
+            Expand-ZipSafe -Path $sourcePath -Destination $stage
         }
-        if (-not (Test-ZipFile -Path $zip.Path)) {
-            throw "Not a valid zip file: $($zip.Path)"
+
+        $hashes = [ordered]@{}
+        foreach ($name in $LoaderNames) {
+            $path = Join-Path $stage $name
+            $digest = $null
+            if ($assets) {
+                $asset = $assets[$name]
+                $digest = $asset.Sha256
+                Write-Log "Downloading $($asset.Url)"
+                $ProgressPreference = 'SilentlyContinue'
+                Invoke-WebRequest -Uri $asset.Url -OutFile $path -UseBasicParsing `
+                    -UserAgent 'decky-installer-ps/3.0' -MaximumRedirection 5
+            } elseif (-not $isZip) {
+                $file = Join-Path $sourcePath $name
+                if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $name in $sourcePath" }
+                if ((Get-Item -LiteralPath $file -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    throw "Refusing to copy a reparse point at $file"
+                }
+                Copy-Item -LiteralPath $file -Destination $path
+            }
+            $hashes[$name] = Get-VerifiedFileHash -Path $path -Expected $digest
         }
+
+        $targets = foreach ($name in $LoaderNames) { Join-Path $ServicesDir $name }
+        foreach ($target in (@($HomebrewDir, $ServicesDir) + $targets)) {
+            if (-not (Test-Path -LiteralPath $target)) { continue }
+            if ((Get-Item -LiteralPath $target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing to install through a reparse point at $target"
+            }
+        }
+        Stop-PluginLoader
 
         # Preserve createdCefFile across re-installs: if a previous manifest
         # recorded that we created the CEF flag, retain that fact even if
@@ -517,10 +577,13 @@ Refusing to download from a URL without integrity verification.
         }
 
         $manifest = [ordered]@{
-            version                 = 2
+            version                 = 3
             installedAt             = (Get-Date).ToString('o')
-            source                  = $Source
-            sha256                  = $sha
+            source                  = $origin
+            tag                     = $tag
+            architecture            = $architecture
+            sha256                  = $zipHash
+            binarySha256            = $hashes
             steamPath               = $steamPath
             servicesDir             = $ServicesDir
             deckyShortcut           = $null
@@ -528,6 +591,11 @@ Refusing to download from a URL without integrity verification.
             cefDebugFile            = $cefFlag
             createdCefFile          = $createdCef
             patchedSteamAutoStart   = $existingPatchedAutoStart
+        }
+
+        if ($existing) {
+            $manifest.autoStartShortcut = $existing.autoStartShortcut
+            $manifest.deckyShortcut = $existing.deckyShortcut
         }
 
         foreach ($d in $HomebrewDir, $ServicesDir) {
@@ -549,12 +617,9 @@ Refusing to download from a URL without integrity verification.
         }
         Save-Manifest -Manifest $manifest
 
-        Write-Log "Extracting (zip-slip-checked) to $ServicesDir"
-        Expand-ZipSafe -Path $zip.Path -Destination $ServicesDir
-
-        $pluginLoaderNoConsole = Join-Path $ServicesDir 'PluginLoader_noconsole.exe'
-        if (-not (Test-Path $pluginLoaderNoConsole)) {
-            throw "Expected PluginLoader_noconsole.exe at $pluginLoaderNoConsole - extraction may have failed."
+        Write-Log "Installing PluginLoader executables in $ServicesDir"
+        foreach ($name in $LoaderNames) {
+            [IO.File]::Copy((Join-Path $stage $name), (Join-Path $ServicesDir $name), $true)
         }
 
         # The "Steam (Decky)" desktop shortcut existed only to pass -dev, which
@@ -564,11 +629,13 @@ Refusing to download from a URL without integrity verification.
         if ($existing -and ($existing.PSObject.Properties.Name -contains 'deckyShortcut') -and $existing.deckyShortcut) {
             $staleShortcut = $existing.deckyShortcut
             if (-not (Test-PathUnderRoot -Candidate $staleShortcut -Roots @($DesktopPath))) {
+                $manifest.deckyShortcut = $null
                 Write-Log "Refusing to remove deckyShortcut = $staleShortcut (outside Desktop)" 'WARN'
-            } elseif (Test-Path $staleShortcut) {
+            } elseif (Test-Path -LiteralPath $staleShortcut) {
                 if ($PSCmdlet.ShouldProcess($staleShortcut, 'Remove obsolete Steam (Decky) shortcut')) {
                     Write-Log "Removing obsolete $staleShortcut (-dev is not required)"
-                    Remove-Item $staleShortcut -Force -ErrorAction SilentlyContinue
+                    Remove-Item -LiteralPath $staleShortcut -Force -ErrorAction SilentlyContinue
+                    if (-not (Test-Path -LiteralPath $staleShortcut)) { $manifest.deckyShortcut = $null }
                 }
             }
         }
@@ -614,13 +681,13 @@ Refusing to download from a URL without integrity verification.
         Write-Host 'Note: Windows Defender / SmartScreen may flag PluginLoader.exe.' -ForegroundColor Yellow
         Write-Host '      You may need to add an exclusion for homebrew\services.' -ForegroundColor Yellow
     } finally {
-        if ($zip -and $zip.IsTemp -and (Test-Path $zip.Path)) {
-            Remove-Item $zip.Path -ErrorAction SilentlyContinue
-        }
+        Remove-Item -LiteralPath $stage -Recurse -Force -Confirm:$false
     }
 }
 
 function Invoke-Uninstall {
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
     Write-Log '== Decky Loader uninstall =='
 
     $manifest = Read-Manifest
@@ -639,7 +706,7 @@ function Invoke-Uninstall {
         }
     }
 
-    Stop-PluginLoader
+    if ($PSCmdlet.ShouldProcess('PluginLoader', 'Stop loader processes')) { Stop-PluginLoader }
 
     # Allowed roots restrict what -Uninstall can ever delete. The manifest
     # lives in a user-writable location; without this gate, a maliciously
@@ -701,7 +768,7 @@ function Invoke-Uninstall {
         $svc = $manifest.servicesDir
         if ($svc -and (Test-PathUnderRoot -Candidate $svc -Roots $allowedRoots) -and (Test-Path $svc)) {
             Write-Log "Removing PluginLoader binaries from $svc (plugin data preserved)"
-            foreach ($exe in 'PluginLoader.exe','PluginLoader_noconsole.exe') {
+            foreach ($exe in $LoaderNames) {
                 $f = Join-Path $svc $exe
                 if (Test-Path $f) {
                     if ($PSCmdlet.ShouldProcess($f, 'Remove')) {
@@ -725,7 +792,13 @@ function Invoke-Uninstall {
 
 # --- main
 try {
-    if ($Uninstall) { Invoke-Uninstall } else { Invoke-Install }
+    if ($PurgeUserData -and -not $Uninstall) { throw '-PurgeUserData requires -Uninstall.' }
+    if ($Uninstall) {
+        Invoke-Uninstall
+    } else {
+        Invoke-Install -Source $Source -Prerelease:$Prerelease -Version $Version -ExpectedSha256 $ExpectedSha256 `
+            -NoAutoStart:$NoAutoStart -NoLaunch:$NoLaunch -Force:$Force
+    }
 } catch {
     Write-Log $_.Exception.Message 'ERROR'
     exit 1
