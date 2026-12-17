@@ -22,12 +22,13 @@ A PowerShell installer for [Decky Loader](https://github.com/SteamDeckHomebrew/d
 Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/sharkusmanch/decky-windows-installer/main/Install-DeckyLoader.ps1' -OutFile .\Install-DeckyLoader.ps1
 ```
 
-Choose the command for your Steam client. The installer does not detect your Steam channel.
+Run the installer. The default installs upstream's latest stable release, currently Decky v4.0.0, which works with the current stable Steam client.
 
-| Steam client | Decky version | Command after downloading the script |
-|---|---|---|
-| Stable | v3.x | `.\Install-DeckyLoader.ps1` |
-| Beta | v4 prerelease required | `.\Install-DeckyLoader.ps1 -Prerelease` |
+```powershell
+.\Install-DeckyLoader.ps1
+```
+
+Decky v3.x no longer loads on stable Steam since the client update of 2026-12-16 ([decky-loader#1027](https://github.com/SteamDeckHomebrew/decky-loader/issues/1027)). Its frontend throws `Cannot read properties of undefined (reading 'push')` and the Decky tab never appears. Rerun the installer to move to v4. Use `-Prerelease` only to try upstream prereleases ahead of a stable release.
 
 The default follows upstream's latest stable release. `-Prerelease` selects the highest version across stable releases and prereleases, so a stable release wins over its own prereleases. Use `-Version` to pin a specific tag.
 
@@ -149,7 +150,7 @@ If you previously ran `-PatchSteamAutoStart`, your registry still carries the fl
 
 Decky reports Windows as unsupported and its built-in updater only replaces files on Linux. A QAM notification can appear even though Decky cannot apply the update on Windows.
 
-**Close Steam and rerun the installer to update.** Use `.\Install-DeckyLoader.ps1` on stable Steam or `.\Install-DeckyLoader.ps1 -Prerelease` on Steam beta. The installer replaces both binaries and restarts the loader while preserving user data. If you pinned a tag with `-Version`, change the tag or omit the pin to move to another release.
+**Close Steam and rerun the installer to update.** Use `.\Install-DeckyLoader.ps1` for the latest stable release, or add `-Prerelease` to try upstream prereleases. The installer replaces both binaries and restarts the loader while preserving user data. If you pinned a tag with `-Version`, change the tag or omit the pin to move to another release.
 
 ## Known issues
 
